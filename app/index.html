@@ -226,7 +226,7 @@
     const DEFAULT_VISION_MODEL = 'qwen/qwen3.6-27b';
     const DEFAULT_STALE_DAYS = 60;
     const BACKUP_STALE_DAYS = 30;
-    const APP_VERSION = 'finvault-v24';
+    const APP_VERSION = 'finvault-v26';
 
     // ============================================================
     // CLIENT-SIDE AUTO-CATEGORIZATION (used when no AI key is set)
@@ -518,8 +518,23 @@ Rules:
       return '';
     };
 
+    // Hide card, account, routing and tax ID numbers (keep the last 4) before any text leaves the device.
+    const maskSensitive = (text) => String(text)
+      .replace(/(?<!\d)\d{4}([ -])\d{4}\1\d{4}\1\d{1,7}(?!\d)|(?<!\d)\d{4}[ -]\d{6}[ -]\d{5}(?!\d)/g, (m) => '••••' + m.replace(/\D/g, '').slice(-4))
+      .replace(/(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)|(?<!\d)\d{2}-\d{7}(?!\d)/g, '••••')
+      .replace(/(?<![\d.])(?!(?:19|20)\d\d-\d\d-\d\d(?!\d))\d(?:-?\d){6,}(?!\d|\.\d)/g, (m) => '••••' + m.replace(/\D/g, '').slice(-4));
+
+    const isPdfData = (u) => typeof u === 'string' && /^data:application\/pdf[;,]/i.test(u);
+    const isImageData = (u) => typeof u === 'string' && /^data:image\/[a-z0-9.+-]+[;,]/i.test(u);
+    const safeDataUrl = (u) => (typeof u === 'string' && /^data:/i.test(u)) ? u : undefined;
+    const safeWebUrl = (u) => {
+      const v = String(u || '').trim();
+      if (/^https?:\/\//i.test(v)) return v;
+      return v && !/^[a-z][a-z0-9+.-]*:/i.test(v) ? 'https://' + v : undefined;
+    };
+
     const extractWithGroqText = async (fullText, apiKey, model) => {
-      const truncated = fullText.slice(0, 14000);
+      const truncated = maskSensitive(fullText).slice(0, 14000);
       return callGroq(apiKey, {
         model: model || DEFAULT_TEXT_MODEL,
         temperature: 0.1,
@@ -2956,7 +2971,7 @@ Rules:
             }
 
             let extracted = null;
-            if (groqApiKey) {
+            if (groqApiKey && window.confirm('Send the text of "' + file.name + '" to Groq (AI) to read it?\n\nAccount and ID numbers are hidden first. Names, addresses, balances and transactions are still sent.\n\nCancel = read it on this device only.')) {
               try {
                 extracted = await extractWithGroqText(fullText, groqApiKey, textModel);
               } catch (err) {
@@ -2990,14 +3005,15 @@ Rules:
           } else if (isImage) {
             const dataUrl = await fileToDataUrl(file);
             let extracted = null;
-            if (groqApiKey) {
+            const sendImage = !!groqApiKey && window.confirm('Send this picture to Groq (AI) to read it?\n\nA picture cannot be masked: everything visible in it, including full account numbers, will be sent.\n\nCancel = keep it on this device and type the details yourself.');
+            if (sendImage) {
               try {
                 extracted = await extractWithGroqVision(dataUrl, groqApiKey, visionModel);
               } catch (err) {
                 console.error('Groq vision extraction failed:', err);
                 setParseError('AI image parsing failed (' + err.message + '). Enter the details manually below — the image is still saved as a document.' + groqErrorHint(err));
               }
-            } else {
+            } else if (!groqApiKey) {
               setParseError('No Groq API key set, so this image could not be auto-read. Add a key in Settings, or enter the details manually below — the image is still saved as a document.');
             }
             if (!extracted) {
@@ -3105,7 +3121,7 @@ Rules:
           // Heuristic mapping covers every row as a baseline — AI mapping (when available)
           // then improves as many of those rows as fit in one reasonably-sized request.
           let mapped = heuristicMapBudgetRows(cleanRows);
-          if (groqApiKey) {
+          if (groqApiKey && window.confirm('Send up to 60 rows of this spreadsheet to Groq (AI) to sort them?\n\nLong account and ID numbers are hidden first.\n\nCancel = sort on this device only.')) {
             try {
               const headers = Object.keys(cleanRows[0]);
               const sampleSize = Math.min(cleanRows.length, 60); // keeps the request well under strict per-minute output limits
@@ -3117,7 +3133,7 @@ Rules:
                 response_format: { type: 'json_object' },
                 messages: [
                   { role: 'system', content: buildBudgetImportSystemPrompt() },
-                  { role: 'user', content: JSON.stringify({ headers, rows: sample }) }
+                  { role: 'user', content: maskSensitive(JSON.stringify({ headers, rows: sample })) }
                 ]
               });
               if (result && Array.isArray(result.rows) && result.rows.length === sample.length) {
@@ -3605,7 +3621,7 @@ Rules:
                     </button>
                   )}
                   {viewingAccount.loginUrl && (
-                    <a href={viewingAccount.loginUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg text-[11px] font-medium transition">
+                    <a href={safeWebUrl(viewingAccount.loginUrl)} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg text-[11px] font-medium transition">
                       <i data-lucide="external-link" className="w-3.5 h-3.5"></i> Open Statement Portal
                     </a>
                   )}
@@ -4309,7 +4325,7 @@ Rules:
                                   <td className="py-2.5"><StaleBadge statementDate={rec.statementDate} /></td>
                                   <td className="py-2.5 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                                     {rec.loginUrl && (
-                                      <a href={rec.loginUrl} target="_blank" rel="noopener noreferrer" title={`Open ${rec.institution}'s site for the next statement`} className="text-slate-500 hover:text-blue-400 mr-2 inline-block"><i data-lucide="external-link" className="w-4 h-4 inline"></i></a>
+                                      <a href={safeWebUrl(rec.loginUrl)} target="_blank" rel="noopener noreferrer" title={`Open ${rec.institution}'s site for the next statement`} className="text-slate-500 hover:text-blue-400 mr-2 inline-block"><i data-lucide="external-link" className="w-4 h-4 inline"></i></a>
                                     )}
                                     {linkedDoc && (
                                       <button onClick={() => setViewingDocument(linkedDoc)} title="View document" className="text-slate-500 hover:text-blue-400 mr-2"><i data-lucide="paperclip" className="w-4 h-4 inline"></i></button>
@@ -5297,16 +5313,16 @@ Rules:
                   <div className="flex justify-between items-center gap-3 border-b border-slate-700 pb-3">
                     <h3 className="text-sm font-bold text-slate-100 font-mono truncate min-w-0">{viewingDocument.fileName}</h3>
                     <div className="flex items-center gap-3 shrink-0">
-                      <a href={viewingDocument.dataUrl} download={viewingDocument.fileName} className="text-emerald-400 hover:text-emerald-300 text-xs flex items-center gap-1 whitespace-nowrap">
+                      <a href={safeDataUrl(viewingDocument.dataUrl)} download={viewingDocument.fileName} className="text-emerald-400 hover:text-emerald-300 text-xs flex items-center gap-1 whitespace-nowrap">
                         <i data-lucide="download" className="w-4 h-4"></i> <span className="hidden sm:inline">Download</span>
                       </a>
                       <button onClick={() => setViewingDocument(null)} className="text-slate-400 hover:text-slate-200 text-xs whitespace-nowrap">✕ Close</button>
                     </div>
                   </div>
                   <div className="flex-1 overflow-auto bg-slate-950 rounded-lg flex items-center justify-center min-h-[50vh]">
-                    {viewingDocument.mimeType === 'application/pdf' ? (
+                    {isPdfData(viewingDocument.dataUrl) ? (
                       <iframe src={viewingDocument.dataUrl} title={viewingDocument.fileName} className="w-full h-[70vh] rounded-lg" />
-                    ) : viewingDocument.mimeType && viewingDocument.mimeType.startsWith('image/') ? (
+                    ) : isImageData(viewingDocument.dataUrl) ? (
                       <img src={viewingDocument.dataUrl} alt={viewingDocument.fileName} className="max-w-full max-h-[70vh] object-contain" />
                     ) : (
                       <p className="text-xs text-slate-400 p-6">Preview not available for this file type — use Download to open it.</p>
